@@ -60,7 +60,7 @@ gene_dosage <-
 
 ```{r}
 #load SNP positions
-SNP_pos <- read_excel(path = "raw_data/sharma_data/sharma_SNP_positions.xlsx", sheet = "annotation")
+SNP_pos <- read.csv(file = "raw_data/genotype/SNP_positions.csv")
 
 #store chromosomes as vector
 chromosome <- SNP_pos$chr_v403
@@ -297,7 +297,7 @@ PC1v2
 dev.off()
 ```
 
-### loadings plot
+### loading plots
 
 First we plot loading plots of the data for PC1-2
 
@@ -462,7 +462,7 @@ DAPC requires prior groups to be defined, therefore one must first identify clus
 
 ### k-means
 
-Performs clustering such that 'k' clusters maximize variance between groups/B(X). To do this we run the find.clusters command. This first transforms the data with PCA (this reduces the number of variables and speeds up calculations).
+Performs clustering such that 'k' clusters maximize variance between groups, B(X). To do this we run the find.clusters command. This first transforms the data with PCA (this reduces the number of variables and speeds up calculations).
 
 ```{r, eval=FALSE}
 #set up pdf to save plots
@@ -593,11 +593,11 @@ dev.off()
 ```
 As expected visual inspection of the PCA plot for PC5 v PC6 demonstrates the collapse of population clusters. Thus selecting any additional PCs will likely lead to over-fitting the DAPC model. Thia (2023) finds that the point at which this occurs is almost always at the level of k, where k is the number of population clusters. Thus, they recommend retaining k-1 PCs (which in this case is 4-1 = 3).
 
-Overall, we several conflicting choices for the number of PCs to retain...
+Overall, we have several conflicting choices for the number of PCs to retain...
 
 - DAPC optimization suggests retaining 7 PCs.
 - PCA suggests retaining around 4-5 PCs.
-- k-means cluster/the k-1 criterion (Thia, 2023) suggest retaining 3 PCs.
+- k-means clustering/the k-1 criterion (Thia, 2023) suggest retaining 3 PCs.
 
 To err on the side of caution (for example k-means clusters only 'estimates' k) will retain PCs between the highest (7) and lowest (3) of these values. Since the average of the two is 5, retaining 5 PCs should be about right.
 
@@ -621,8 +621,8 @@ Note as before we interactively selected the number of discriminants to keep bas
 We can check how much variance these 5 PCs have retained as below.
 
 ```{r}
-as_tibble(PCA$eig) %>%
-  mutate(PC = 1:length(PCA$eig)) %>%
+as_tibble(final_dapc$pca.eig) %>%
+  mutate(PC = 1:length(final_dapc$pca.eig)) %>%
   mutate(percent_variance = cumsum(value)/sum(value)*100) %>%
   filter(PC == 5)
 ```
@@ -844,6 +844,24 @@ not go in the final results but may still be useful for the supplementary
 material.
 
 ```{r, eval=FALSE}
+### CREATE ORDERING OF CULTIVARS FOR PLOTTING ##########
+id_order <- as.data.frame(final_dapc[["posterior"]]) %>%
+  
+  #convert rownames to ID col
+  rownames_to_column("ID") %>%
+  
+  mutate(AssignedCluster = apply(select(., -ID), 1, which.max), #assign each cultivar to cluster with highest posterior probability 
+         MaxProb = apply(select(., -ID), 1, max)) %>% #record max posterior probability for each cultivar - cluster pair
+  
+  #arrange cultivars by... 
+  #1. assigned cluster (1, then 2, then 3, then 4) 
+  #2. descending posterior probability within each cluster
+  arrange(AssignedCluster, desc(MaxProb)) %>% 
+  
+  #extract ordered cultivars IDs for plotting
+  pull(ID)
+
+### PLOT MEMBERSHIP PROBABILITY GRAPH
 p1 <- as.data.frame(final_dapc[["posterior"]]) %>% #membership probabilities
   
   #convert rownames to ID col
@@ -853,8 +871,8 @@ p1 <- as.data.frame(final_dapc[["posterior"]]) %>% #membership probabilities
   pivot_longer(cols = 2:5,
                names_to = "Cluster") %>%
   
-  #set cluster as factor and specify order to plot, cluster 1 at bottom
-  mutate(cluster = factor(Cluster, levels = c("1", "2", "3", "4"))) %>%
+  #set plot ordering, cluster 1 at top of stacked bars, cultivars ordered by assigned cluster and membership probability
+  mutate(cluster = factor(Cluster, levels = c("1", "2", "3", "4")), ID = factor(ID, levels = id_order)) %>%
   
   #plot stacked bar chart
   ggplot(mapping = aes(x = ID, y = value, fill = Cluster)) +
@@ -875,32 +893,25 @@ p1 <- as.data.frame(final_dapc[["posterior"]]) %>% #membership probabilities
     legend.key.size = unit(3, "cm")         # Increase size of legend key
   )
 
-ggsave(filename = "DAPC_output/cluster_membership_graph_cultivar_names.pdf", p1, width = 40, height = 20)
+  ggsave(filename = "DAPC_output/cluster_membership_graph_cultivar_names.pdf", p1, width = 40, height = 20)
 ```
 
-Will also create a plot with just numeric ID for labels which is clearer for 
-presentation of final results.
+Will also create a plot without cultivar names which is clearer for presentation of final results.
 
 ```{r, eval=FALSE}
-#create reduced list of cultivars
-reduced_cultivars <- genlight@ind.names[seq(1,282,40)]
-
 #edit original plot
 p2 <- 
   
   p1 +
   
-  #reduce the number of labels + change to numeric ID
-  scale_x_discrete(breaks = reduced_cultivars, labels = seq(1,282,40))+ 
-  
-  xlab("Cultivar ID")+
+  xlab("Cultivar")+
   
   theme(
-    axis.text.x = element_text(size = 40, angle=0), #back to horizontal labels,
-    axis.title.x = element_text(size = 40), #larger x axis title
+    axis.text.x = element_blank(), #remove cultivar names as labels for clarity
+    axis.title.x = element_text(size = 40) #larger x axis title
     )
 
-ggsave(filename = "DAPC_output/cluster_membership_graph_numeric_IDs.pdf", p2, width = 30, height = 10)
+ggsave(filename = "DAPC_output/cluster_membership_graph_no_cultivar_names.pdf", p2, width = 30, height = 10)
 ```
 
 We can also plot a graph of the most likely cluster for each individual in the dataset.
@@ -919,20 +930,25 @@ p3 <- as.data.frame(final_dapc[["posterior"]]) %>% #membership probabilities
   #convert rownames to ID col
   rownames_to_column(var = "ID") %>% 
   
+  #order clusters i.e. 1, then 2, then 3, then 4 with each cluster ordered by membership probability
+  arrange(as.numeric(Cluster), desc(max_prob)) %>%
+  
+  #ensure order is maintained for plotting
+  mutate(ID = factor(ID, levels = ID)) %>%
+  
   #plotted bar chart
   ggplot(mapping = aes(x = ID, y = max_prob, fill = Cluster)) +
   geom_col(position = "dodge")+
   scale_fill_manual(breaks = c("1", "2", "3", "4"), #numerical for legend
                     values = c("#D81B60", "#1E88E5", "#FFC107", "#004D40"))+  #custom colours
-  scale_x_discrete(breaks = reduced_cultivars, labels = seq(1,282,40))+ #adjust x-axis breaks
   scale_y_continuous(limits = c(0,1), breaks = seq(0,1,0.25))+ #adjust y-axis breaks
   ylab("Membership Probability") +
-  xlab("Cultivar ID")+
+  xlab("Cultivar")+
   theme(
     panel.grid.major = element_blank(), #remove major grid lines
     panel.grid.minor = element_blank(), #remove minor grid lines
     axis.line = element_line(), #add lines to axes
-    axis.text.x = element_text(size = 40), #larger x axis text
+    axis.text.x = element_blank(), #remove cultivar IDs a labels for clarity
     axis.title.x = element_text(size = 40), #larger x axis title
     axis.text.y = element_text(size = 40), #larger y axis text
     axis.title.y = element_text(size = 40), #larger y axis title
